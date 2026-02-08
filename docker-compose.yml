@@ -1,0 +1,110 @@
+version: '3.8'
+
+services:
+  # Core Application
+  aegisflow:
+    build: .
+    container_name: aegisflow-app
+    depends_on:
+      - postgres
+      - redis
+      - minio
+      - prefect-server
+    environment:
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgresql://postgres:password@postgres:5432/aegisflow
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+    volumes:
+      - ./src:/app/src
+      - ./data:/app/data
+      - ./logs:/app/logs
+    ports:
+      - "8000:8000"
+    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: aegisflow-postgres
+    environment:
+      POSTGRES_DB: aegisflow
+      POSTGRES_USER: aegisflow
+      POSTGRES_PASSWORD: aegisflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+
+  # Cache & Queue
+  redis:
+    image: redis:7-alpine
+    container_name: aegisflow-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+
+  # S3-Compatible Storage (Open Source)
+  minio:
+    image: minio/minio:latest
+    container_name: aegisflow-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio_data:/data
+      - ./docker/minio/create_buckets.sh:/docker-entrypoint-initdb.d/create_buckets.sh
+    ports:
+      - "9002:9000"  # API
+      - "9003:9001"  # Console
+
+  # Orchestration
+  prefect-server:
+    image: prefecthq/prefect:2-python3.9
+    container_name: aegisflow-prefect
+    command: prefect server start
+    environment:
+      PREFECT_API_URL: http://127.0.0.1:4200/api
+      PREFECT_UI_URL: http://127.0.0.1:4200
+    ports:
+      - "4200:4200"
+
+  prefect-worker:
+    image: prefecthq/prefect:2-python3.9
+    container_name: aegisflow-prefect-worker
+    depends_on:
+      - prefect-server
+    command: prefect worker start --pool default-pool
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+
+  # Monitoring
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: aegisflow-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: aegisflow-grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  prometheus_data:
+  grafana_data:
